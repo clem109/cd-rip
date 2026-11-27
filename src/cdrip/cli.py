@@ -200,17 +200,24 @@ def read_toc(device):
         lib.discid_free(disc)
 
 
-def audio_devices():
+def audio_inventory():
     """Read OS device metadata, never a mounted volume or audio sectors."""
     result = run(["diskutil", "list", "-plist"], capture_output=True, timeout=15)
     tree = plistlib.loads(result.stdout)
     found = set()
     optical = set()
+    identities = {}
 
     def walk(node, parent=None):
         if isinstance(node, dict):
             device = node.get("DeviceIdentifier", parent)
             content = node.get("Content")
+            if (
+                device
+                and re.fullmatch(r"disk\d+", device)
+                and (content == "CD_partition_scheme" or "Partitions" in node)
+            ):
+                identities["/dev/" + device] = (node.get("Size"), node.get("VolumeName"))
             if content == "CD_DA":
                 if device and re.fullmatch(r"disk\d+(s\d+)*", device):
                     found.add("/dev/" + re.match(r"disk\d+", device)[0])
@@ -243,7 +250,11 @@ def audio_devices():
             or info.get("FilesystemUserVisibleName") == "CD Audio"
         ):
             found.add("/dev/" + device)
-    return found
+    return {path: identities.get(path) for path in found}
+
+
+def audio_devices():
+    return set(audio_inventory())
 
 
 EUROPEAN_REGIONS = {
@@ -874,6 +885,7 @@ def process_disc(device, args):
         say(
             f"Already ripped: {job['metadata']['album']}. Use retry-metadata/import-music for unfinished tasks."
         )
+        event("archived", metadata=job["metadata"], folder=str(folder))
         return
     say(f"Found: {job['metadata']['artist']} — {job['metadata']['album']}")
     event("album", metadata=job["metadata"], folder=str(folder))
@@ -1054,26 +1066,34 @@ def process_disc(device, args):
 
 
 def watch(args):
-    seen = audio_devices()
+    seen = audio_inventory()
     say("Waiting for a NEW CD. Any disc currently inserted is ignored. Ctrl-C stops.")
     event("waiting", disc_present=bool(seen))
     while not STOP.is_set():
-        devices = audio_devices()
-        seen.intersection_update(devices)
+        devices = audio_inventory()
+        removed = seen.keys() - devices.keys()
+        for path in removed:
+            del seen[path]
+        if removed and not devices:
+            event("waiting", disc_present=False)
         scan_requested = SCAN.is_set()
         if scan_requested:
             SCAN.clear()
             event("scanning")
-        candidates = devices if scan_requested else devices - seen
+        candidates = [
+            path
+            for path in devices
+            if scan_requested or path not in seen or seen[path] != devices[path]
+        ]
         for device in sorted(candidates):
             if STOP.is_set():
                 break
-            seen.add(device)  # Failures never trigger an endless automatic retry.
+            seen[device] = devices[device]
             try:
                 if process_disc(device, args):
                     # A new disc may be inserted on the SAME device while tags are fetched.
-                    seen.discard(device)
-                    devices.discard(device)  # The completed disc was ejected.
+                    del seen[device]
+                    del devices[device]  # The completed disc was ejected.
             except Exception as exc:
                 say(
                     f"Needs attention ({device}): {exc}. Reinsert after resolving, or use rip explicitly."

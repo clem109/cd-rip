@@ -245,7 +245,7 @@ final class Ripper: ObservableObject {
                     if command == "doctor" {
                         self.phase = "Setup is ready"
                         self.detail = "Your Mac has everything needed to rip CDs."
-                    } else if self.phase != "Needs attention" {
+                    } else if self.phase != "Needs attention" && self.phase != "Already ripped" {
                         self.phase = "Ready when you are"
                         self.detail = "The watcher has stopped. Your saved tracks are safe."
                     }
@@ -380,8 +380,9 @@ final class Ripper: ObservableObject {
             case "waiting":
                 canScan = true
                 if !stopping && phase != "Needs attention" {
-                    phase = "Watching for CDs"
                     let present = event["disc_present"] as? Bool ?? false
+                    if present && phase == "Already ripped" { break }
+                    phase = "Watching for CDs"
                     detail = present
                         ? "A CD is inserted. Choose Scan for CD to process it."
                         : "Insert the next CD whenever you're ready."
@@ -413,7 +414,7 @@ final class Ripper: ObservableObject {
                 startEditionCountdown()
                 NSApp.activate(ignoringOtherApps: true)
                 (NSApp.delegate as? AppDelegate)?.showWindow()
-            case "album":
+            case "album", "archived":
                 canScan = false
                 encodingTrack = 0
                 let meta = event["metadata"] as? [String: Any] ?? [:]
@@ -423,6 +424,12 @@ final class Ripper: ObservableObject {
                 cover = nil; fraction = 0; track = 0; total = 0
                 audioComplete = false
                 refreshAlbum()
+                if event["event"] as? String == "archived" {
+                    partial = nil
+                    fraction = 1
+                    phase = "Already ripped"
+                    detail = "\(tracks.count) tracks saved · \(tracks.filter { $0.imported }.count) marked as added to Music."
+                }
             case "track":
                 track = event["number"] as? Int ?? 0
                 total = event["total"] as? Int ?? 0

@@ -247,9 +247,10 @@ class Tests(unittest.TestCase):
         self.assertFalse(job["files"][0].get("imported"))
 
     def test_watcher_ignores_current_then_processes_reinserted_cd(self):
-        sequence = [{"/dev/disk5"}, {"/dev/disk5"}, set(), {"/dev/disk5"}]
+        disc = {"/dev/disk5": (100, "Album")}
+        sequence = [disc.copy(), disc.copy(), {}, disc.copy()]
         with (
-            patch.object(app, "audio_devices", side_effect=sequence),
+            patch.object(app, "audio_inventory", side_effect=sequence),
             patch.object(app, "process_disc", return_value=False) as process,
             patch.object(app.time, "sleep", side_effect=[None, None, KeyboardInterrupt]),
         ):
@@ -258,11 +259,23 @@ class Tests(unittest.TestCase):
         process.assert_called_once()
 
     def test_watcher_handles_next_disc_inserted_during_metadata(self):
-        sequence = [set(), {"/dev/disk5"}, {"/dev/disk5"}]
+        sequence = [{}, {"/dev/disk5": (100, "One")}, {"/dev/disk5": (200, "Two")}]
         with (
-            patch.object(app, "audio_devices", side_effect=sequence),
+            patch.object(app, "audio_inventory", side_effect=sequence),
             patch.object(app, "process_disc", return_value=True) as process,
             patch.object(app.time, "sleep", side_effect=[None, KeyboardInterrupt]),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                app.watch(Mock())
+        self.assertEqual(process.call_count, 2)
+
+    def test_quick_swap_after_an_archived_disc(self):
+        old = {"/dev/disk5": (100, "One")}
+        new = {"/dev/disk5": (200, "Two")}
+        with (
+            patch.object(app, "audio_inventory", side_effect=[{}, old, old, new, new]),
+            patch.object(app, "process_disc", return_value=None) as process,
+            patch.object(app.time, "sleep", side_effect=[None, None, None, KeyboardInterrupt]),
         ):
             with self.assertRaises(KeyboardInterrupt):
                 app.watch(Mock())
@@ -309,7 +322,11 @@ class Tests(unittest.TestCase):
             patch.object(app, "run", side_effect=fake_run),
         ):
             self.assertTrue(app.process_disc("/dev/disk5", args))
-            app.process_disc("/dev/disk5", args)  # completed disc must not rip/import again
+            with patch.object(app, "event") as event:
+                app.process_disc("/dev/disk5", args)
+            event.assert_called_once_with(
+                "archived", metadata=META, folder=str(self.folder / TOC["id"])
+            )
         self.assertEqual(events, ["unmountDisk", "extract", "eject", "music"])
         job = app.load_job(self.folder / TOC["id"])
         self.assertTrue(job["audio_complete"])
@@ -680,7 +697,7 @@ class Tests(unittest.TestCase):
         scan.set()
         with (
             patch.object(app, "SCAN", scan),
-            patch.object(app, "audio_devices", return_value={"/dev/disk5"}),
+            patch.object(app, "audio_inventory", return_value={"/dev/disk5": (100, "Album")}),
             patch.object(app, "process_disc", return_value=False) as process,
             patch.object(app.time, "sleep", side_effect=KeyboardInterrupt),
         ):
@@ -726,7 +743,9 @@ class Tests(unittest.TestCase):
 
         with (
             patch.object(app, "STOP", stop),
-            patch.object(app, "audio_devices", side_effect=[set(), {"/dev/disk5", "/dev/disk6"}]),
+            patch.object(
+                app, "audio_inventory", side_effect=[{}, {"/dev/disk5": None, "/dev/disk6": None}]
+            ),
             patch.object(app, "process_disc", side_effect=complete_current) as process,
             patch.object(app.time, "sleep"),
         ):
