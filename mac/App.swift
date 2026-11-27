@@ -19,6 +19,8 @@ struct AlbumTrack: Identifiable {
 final class Ripper: ObservableObject {
     @Published var running = false
     @Published var canScan = false
+    @Published var ejectTarget: String?
+    var canEject: Bool { !checking && !stopping && (!running || (canScan && ejectTarget != nil)) }
     @Published var stopping = false
     @Published var checking = false
     @Published var phase = "Ready when you are"
@@ -193,7 +195,7 @@ final class Ripper: ObservableObject {
         let child = Process()
         child.executableURL = engine
         child.arguments = [command]
-        if command != "doctor" {
+        if command == "rip" || command == "watch" {
             child.arguments! += ["--output", output.path]
             child.arguments! += ["--format", audioFormat, "--aac-bitrate", String(aacBitrate)]
             if !addToMusic || audioFormat == "flac" { child.arguments!.append("--no-music") }
@@ -215,10 +217,11 @@ final class Ripper: ObservableObject {
         lineBuffer = Data()
         stopping = false
         canScan = false
-        checking = command == "doctor"
+        ejectTarget = nil
+        checking = command == "doctor" || command == "eject"
         running = !checking
-        phase = checking ? "Checking setup…" : "Starting…"
-        detail = checking ? "No drive access is needed."
+        phase = command == "eject" ? "Ejecting CD…" : (checking ? "Checking setup…" : "Starting…")
+        detail = command == "eject" ? "Waiting for the drive." : checking ? "No drive access is needed."
             : (command == "watch" ? "Checking for newly inserted CDs." : "Reading the inserted CD.")
         UserDefaults.standard.set(addToMusic, forKey: "music")
         UserDefaults.standard.set(fetchLyrics, forKey: "lyrics")
@@ -245,6 +248,8 @@ final class Ripper: ObservableObject {
                     if command == "doctor" {
                         self.phase = "Setup is ready"
                         self.detail = "Your Mac has everything needed to rip CDs."
+                    } else if command == "eject" {
+                        self.showEjected()
                     } else if self.phase != "Needs attention" && self.phase != "Already ripped" {
                         self.phase = "Ready when you are"
                         self.detail = "The watcher has stopped. Your saved tracks are safe."
@@ -282,6 +287,23 @@ final class Ripper: ObservableObject {
         phase = "Scanning for a CD…"
         detail = "Checking the connected optical drive."
         send(["command": "scan"])
+    }
+
+    func eject() {
+        guard canEject else { return }
+        if running, let target = ejectTarget {
+            canScan = false
+            phase = "Ejecting CD…"
+            detail = "Waiting for the drive."
+            send(["command": "eject", "target": target])
+        } else {
+            launch("eject")
+        }
+    }
+
+    private func showEjected() {
+        phase = "CD ejected"
+        detail = running ? "Insert the next CD whenever you're ready." : "The drive is ready for another CD."
     }
 
     func resumeRip() {
@@ -377,11 +399,14 @@ final class Ripper: ObservableObject {
                 let message = event["message"] as? String ?? ""
                 log(message)
                 if message.hasPrefix("Error:") { fail(message) }
+            case "ejected":
+                showEjected()
             case "waiting":
                 canScan = true
+                ejectTarget = event["eject_target"] as? String
                 if !stopping && phase != "Needs attention" {
                     let present = event["disc_present"] as? Bool ?? false
-                    if present && phase == "Already ripped" { break }
+                    if (present && phase == "Already ripped") || (!present && phase == "CD ejected") { break }
                     phase = "Watching for CDs"
                     detail = present
                         ? "A CD is inserted. Choose Scan for CD to process it."
@@ -624,6 +649,9 @@ struct ContentView: View {
                         Button("Rip Inserted CD") { model.launch("rip") }.disabled(model.checking)
                     }
                 }
+                Button { model.eject() } label: {
+                    Label("Eject CD", systemImage: "eject")
+                }.disabled(!model.canEject)
                 Spacer()
                 Button("Show in Finder") {
                     if let folder = model.folder { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path) }

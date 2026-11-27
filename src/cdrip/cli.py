@@ -36,6 +36,7 @@ UA = f"cd-rip/{__version__} (https://github.com/clem109/cd-rip)"
 GUI = os.environ.get("CD_RIP_GUI") == "1"
 STOP = threading.Event()
 SCAN = threading.Event()
+EJECT_REQUESTS = queue.Queue()
 PAUSE_READ = threading.Event()
 CHOICES = queue.Queue()
 IMPORT_RESULTS = queue.Queue()
@@ -60,6 +61,8 @@ def read_controls():
                 CHOICES.put("")
             elif message.get("command") == "scan":
                 SCAN.set()
+            elif message.get("command") == "eject" and isinstance(message.get("target"), str):
+                EJECT_REQUESTS.put(message["target"])
             elif message.get("command") == "pause_read":
                 PAUSE_READ.set()
             elif message.get("command") == "choose":
@@ -1065,17 +1068,62 @@ def process_disc(device, args):
     return not args.no_eject
 
 
+def eject_target(devices):
+    if len(devices) == 1:
+        return json.dumps(next(iter(devices.items())))
+    return None
+
+
+def waiting(devices):
+    event("waiting", disc_present=bool(devices), eject_target=eject_target(devices))
+
+
+def eject_cd(devices):
+    if not devices:
+        raise RuntimeError("No audio CD was found in the drive.")
+    if len(devices) != 1:
+        raise RuntimeError("More than one audio CD is inserted. Choose the drive in Finder.")
+    device = next(iter(devices))
+    try:
+        run(["diskutil", "eject", device], capture_output=True, text=True, timeout=30)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise RuntimeError(
+            detail or "macOS could not eject the CD. Close any app using it and try again."
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("The drive did not respond to the eject request. Try again.") from exc
+    say("CD ejected.")
+    event("ejected")
+
+
 def watch(args):
     seen = audio_inventory()
     say("Waiting for a NEW CD. Any disc currently inserted is ignored. Ctrl-C stops.")
-    event("waiting", disc_present=bool(seen))
+    waiting(seen)
     while not STOP.is_set():
         devices = audio_inventory()
         removed = seen.keys() - devices.keys()
         for path in removed:
             del seen[path]
-        if removed and not devices:
-            event("waiting", disc_present=False)
+        if removed:
+            waiting(devices)
+        try:
+            target = EJECT_REQUESTS.get_nowait()
+        except queue.Empty:
+            target = None
+        if target is not None:
+            if target == eject_target(devices):
+                try:
+                    eject_cd(devices)
+                except RuntimeError as exc:
+                    event("attention", message=str(exc))
+                else:
+                    seen.clear()
+                    devices.clear()
+            else:
+                event("attention", message="The disc changed before it could be ejected.")
+            waiting(devices)
         scan_requested = SCAN.is_set()
         if scan_requested:
             SCAN.clear()
@@ -1089,6 +1137,8 @@ def watch(args):
             if STOP.is_set():
                 break
             seen[device] = devices[device]
+            if not scan_requested:
+                event("scanning")
             try:
                 if process_disc(device, args):
                     # A new disc may be inserted on the SAME device while tags are fetched.
@@ -1099,9 +1149,9 @@ def watch(args):
                     f"Needs attention ({device}): {exc}. Reinsert after resolving, or use rip explicitly."
                 )
                 event("attention", message=str(exc))
-            event("waiting", disc_present=bool(devices))
+            waiting(devices)
         if scan_requested and not candidates:
-            event("waiting", disc_present=False)
+            waiting({})
         time.sleep(3)
 
 
@@ -1131,6 +1181,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"cd-rip {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("eject", help="Eject an inserted audio CD")
     sub.add_parser("doctor", help="Check dependencies only; never access drive or Music")
     p = sub.add_parser("status", help="Read saved progress; no drive or Music access")
     p.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
@@ -1190,6 +1241,9 @@ def main():
                 raise RuntimeError(
                     "The previous CLI is still ripping. Let it finish before starting the app."
                 ) from None
+        if args.command == "eject":
+            eject_cd(audio_devices())
+            return
         if args.command in ("retry-metadata", "import-music"):
             folder = args.album.expanduser().resolve()
             job = load_job(folder)

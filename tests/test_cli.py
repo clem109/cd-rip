@@ -269,6 +269,38 @@ class Tests(unittest.TestCase):
                 app.watch(Mock())
         self.assertEqual(process.call_count, 2)
 
+    def test_eject_requires_a_single_audio_cd(self):
+        with patch.object(app, "run") as run:
+            for devices in ({}, {"/dev/disk5", "/dev/disk6"}):
+                with self.assertRaises(RuntimeError):
+                    app.eject_cd(devices)
+            run.assert_not_called()
+            app.eject_cd({"/dev/disk5"})
+            self.assertEqual(run.call_args.args[0], ["diskutil", "eject", "/dev/disk5"])
+
+    def test_watcher_ejects_only_the_requested_disc_and_keeps_watching(self):
+        old = {"/dev/disk5": (100, "One")}
+        new = {"/dev/disk5": (200, "Two")}
+        for inserted, should_eject in [(old, True), (new, False)]:
+            with self.subTest(inserted=inserted):
+                requests = app.queue.Queue()
+                requests.put(app.eject_target(old))
+                with (
+                    patch.object(app, "EJECT_REQUESTS", requests),
+                    patch.object(
+                        app,
+                        "audio_inventory",
+                        side_effect=[old.copy(), inserted.copy(), new.copy()],
+                    ),
+                    patch.object(app, "eject_cd") as eject,
+                    patch.object(app, "process_disc", return_value=False) as process,
+                    patch.object(app.time, "sleep", side_effect=[None, KeyboardInterrupt]),
+                    self.assertRaises(KeyboardInterrupt),
+                ):
+                    app.watch(Mock())
+                self.assertEqual(eject.call_count, int(should_eject))
+                process.assert_called_once()
+
     def test_quick_swap_after_an_archived_disc(self):
         old = {"/dev/disk5": (100, "One")}
         new = {"/dev/disk5": (200, "Two")}
