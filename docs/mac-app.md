@@ -6,7 +6,9 @@ engine and starts idle. Closing the window keeps the watcher available in the me
 The resizable album view shows artwork, edition details, track durations, lyrics availability,
 per-track status and extraction progress. It restores the most recently saved album when
 opened. Toolbar buttons open the archive, activity log and settings; rip controls stay below
-the track list. Progress measures audio extraction, while Music import has its own status.
+the track list. While the drive reads, the app estimates the time left to rip the disc
+from its recent read speed and the amount of audio remaining. Verification, tagging and
+Music import have their own status after extraction.
 
 ## Build
 

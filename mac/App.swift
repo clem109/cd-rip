@@ -28,6 +28,7 @@ final class Ripper: ObservableObject {
     @Published var album = "Your CDs, beautifully archived."
     @Published var artist = "Apple Lossless · Artwork · Lyrics"
     @Published var fraction: Double = 0
+    @Published private(set) var ripTimeRemaining: String?
     @Published var track = 0
     @Published var encodingTrack = 0
     @Published var total = 0
@@ -53,6 +54,8 @@ final class Ripper: ObservableObject {
     var folder: URL?
     var partial: URL?
     var expected: Double = 0
+    private var trackBytes: [Double] = []
+    private var readSamples: [(time: TimeInterval, remaining: Double)] = []
     var timer: Timer?
     var quitWhenDone = false
     private var editionTimer: Timer?
@@ -81,15 +84,34 @@ final class Ripper: ObservableObject {
 
     func updateProgress() {
         refreshAlbum()
-        if let partial = partial, expected > 0,
-           let values = try? partial.resourceValues(forKeys: [.fileSizeKey]),
-           let size = values.fileSize {
-            let current = min(0.99, max(0, Double(size - 44) / expected))
+        if let partial, expected > 0 {
+            let values = try? partial.resourceValues(forKeys: [.fileSizeKey])
+            let bytes = min(expected, max(0, Double(values?.fileSize ?? 0) - 44))
+            let current = min(0.99, bytes / expected)
             fraction = (Double(max(0, track - 1)) + current) / Double(max(1, total))
+            updateRipTime(bytesRead: bytes)
         }
         if cover == nil, let folder = folder {
             cover = NSImage(contentsOf: folder.appendingPathComponent("cover.jpg"))
         }
+    }
+
+    private func updateRipTime(bytesRead: Double) {
+        guard track > 0, track <= total, trackBytes.count == total else { return }
+        let remaining = expected - bytesRead + trackBytes.dropFirst(track).reduce(0, +)
+        let now = ProcessInfo.processInfo.systemUptime
+        // Measure only recent reads on this disc. A fresh or resumed session
+        // starts at its current position, regardless of how many tracks are saved.
+        readSamples.removeAll { now - $0.time > 20 }
+        if let last = readSamples.last, remaining > last.remaining { readSamples.removeAll() }
+        readSamples.append((now, remaining))
+        guard let first = readSamples.first, now - first.time >= 4, first.remaining > remaining else {
+            ripTimeRemaining = nil
+            return
+        }
+        let seconds = remaining * (now - first.time) / (first.remaining - remaining)
+        ripTimeRemaining = seconds < 60 ? "Less than a minute left to rip"
+            : "About \(Int(ceil(seconds / 60))) min left to rip"
     }
 
     func restoreLatestAlbum() {
@@ -127,6 +149,7 @@ final class Ripper: ObservableObject {
               let titles = meta["tracks"] as? [[String: Any]] else { return }
         let toc = job["toc"] as? [String: Any] ?? [:]
         let times = toc["tracks"] as? [[String: Any]] ?? []
+        trackBytes = times.compactMap { ($0["sectors"] as? Double).map { $0 * 2352 } }
         let files = job["files"] as? [[String: Any]] ?? []
         album = meta["album"] as? String ?? "Unknown album"
         artist = meta["artist"] as? String ?? "Unknown artist"
@@ -441,6 +464,10 @@ final class Ripper: ObservableObject {
                 (NSApp.delegate as? AppDelegate)?.showWindow()
             case "album", "archived":
                 canScan = false
+                partial = nil
+                readSamples.removeAll()
+                ripTimeRemaining = nil
+                trackBytes = []
                 encodingTrack = 0
                 let meta = event["metadata"] as? [String: Any] ?? [:]
                 album = meta["album"] as? String ?? "Unknown album"
@@ -624,6 +651,10 @@ struct ContentView: View {
             }
             if model.total > 0 {
                 ProgressView(value: model.fraction).accessibilityLabel("Audio extraction progress")
+            }
+            if model.partial != nil {
+                Text(model.ripTimeRemaining ?? "Estimating rip time…")
+                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
             }
             Text(model.detail).font(.callout).foregroundStyle(.secondary)
                 .lineLimit(3).textSelection(.enabled)
