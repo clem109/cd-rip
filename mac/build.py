@@ -12,6 +12,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from native_tools import build_tools, check_native_links
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -101,6 +103,24 @@ def main():
                 "-Xcc",
                 str(overlay),
             ]
+        bundle = work / "CD Rip.app"
+        contents = bundle / "Contents"
+        resources = contents / "Resources"
+        resources.mkdir(parents=True)
+        copy_notices(resources)
+        native = build_tools(work, ROOT / "dist/native-sources", resources / "Licenses")
+        helpers = contents / "Helpers"
+        helpers.mkdir()
+        for name in ("ffmpeg", "ffprobe", "cd-paranoia"):
+            helper = helpers / name
+            shutil.copy2(native / "bin" / name, helper)
+            check_native_links(helper)
+            signing = ["--timestamp", "--options", "runtime"] if args.sign_identity else []
+            run("codesign", "--force", *signing, "--sign", args.sign_identity or "-", helper)
+        libdiscid = work / "libdiscid.dylib"
+        shutil.copy2(native / "lib/libdiscid.dylib", libdiscid)
+        run("install_name_tool", "-id", "@rpath/libdiscid.dylib", libdiscid)
+        check_native_links(libdiscid)
         run(
             sys.executable,
             "-m",
@@ -111,14 +131,14 @@ def main():
             "cd-rip-engine",
             "--paths",
             ROOT / "src",
+            "--add-binary",
+            f"{libdiscid}:.",
             "--collect-all",
             "mutagen",
             *(
                 [
                     "--codesign-identity",
                     args.sign_identity,
-                    "--osx-entitlements-file",
-                    str(ROOT / "mac" / "engine.entitlements.plist"),
                 ]
                 if args.sign_identity
                 else []
@@ -131,14 +151,9 @@ def main():
             work,
             ROOT / "mac" / "engine.py",
         )
-        bundle = work / "CD Rip.app"
-        contents = bundle / "Contents"
-        resources = contents / "Resources"
         executable = contents / "MacOS"
-        resources.mkdir(parents=True)
-        copy_notices(resources)
         executable.mkdir()
-        shutil.copytree(work / "engine-dist" / "cd-rip-engine", resources / "engine")
+        shutil.copytree(work / "engine-dist" / "cd-rip-engine", resources / "engine", symlinks=True)
         run(
             "xcrun",
             "swiftc",
@@ -198,8 +213,6 @@ def main():
                 "--timestamp",
                 "--options",
                 "runtime",
-                "--entitlements",
-                ROOT / "mac" / "engine.entitlements.plist",
                 "--sign",
                 args.sign_identity,
                 resources / "engine" / "cd-rip-engine",
@@ -219,6 +232,7 @@ def main():
         else:
             run("codesign", "--force", "--deep", "--sign", "-", bundle)
         run("codesign", "--verify", "--deep", "--strict", bundle)
+        run(sys.executable, ROOT / "mac/check_bundle.py", bundle)
         # Keep the last built app recoverable while replacing it.
         if destination.exists():
             backup = destination.with_name(f"CD Rip.previous-{time.time_ns()}.app")

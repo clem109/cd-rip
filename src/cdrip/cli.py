@@ -143,8 +143,9 @@ def digest(path):
 
 
 def libdiscid():
+    if getattr(sys, "frozen", False):
+        return C.CDLL(str(Path(sys._MEIPASS) / "libdiscid.dylib"))
     candidates = [
-        str(Path(getattr(sys, "_MEIPASS", "/nonexistent")) / "libdiscid.dylib"),
         "/opt/homebrew/lib/libdiscid.dylib",
         "/usr/local/lib/libdiscid.dylib",
         ctypes.util.find_library("discid"),
