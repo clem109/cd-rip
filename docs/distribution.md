@@ -44,13 +44,11 @@ The script signs the native app and frozen engine with hardened runtime, prepare
 archives, submits to Apple, requires an Accepted response, staples and validates the ticket,
 and runs Gatekeeper verification. Only after success does it create a versioned directory
 under `dist/` with the app ZIP, matching source archive, and SHA-256 checksums. It never
-publishes to GitHub automatically. Publish both archives together after clean-Mac testing.
+publishes automatically. Test the downloaded package on a clean Mac before offering it to buyers.
 
-For an Apple Silicon release, upload `CD-Rip-arm64.zip`, the matching sources and
-checksums from the release output to the same GitHub release. The permanent download
-target for the app is `https://github.com/clem109/cd-rip/releases/latest/download/CD-Rip-arm64.zip`
-after publishing that release. To install, open the ZIP, drag CD Rip into Applications,
-and open it. Music import may request Automation permission.
+For the £1 download, attach `CD-Rip-arm64.zip` and the matching source archive to the
+checkout product, then set the existing download page’s checkout URL. The customer
+opens the ZIP, drags CD Rip into Applications, and opens it. Music import may request Automation permission.
 
 Signing/notarization cannot be exercised without those Apple credentials; script preflight
 and rejection handling are covered by local tests, but an accepted notarization is required

@@ -37,6 +37,9 @@ jobs:
         run: |
           python mac/build.py
           ditto -c -k --keepParent 'dist/CD Rip.app' "dist/CD-Rip-preview-$(uname -m).zip"
+          ditto -x -k "dist/CD-Rip-preview-$(uname -m).zip" "$RUNNER_TEMP/download-test"
+          codesign --verify --deep --strict "$RUNNER_TEMP/download-test/CD Rip.app"
+          python mac/check_bundle.py "$RUNNER_TEMP/download-test/CD Rip.app"
           python - <<'PYTHON'
           import json, subprocess, sys
           from pathlib import Path
