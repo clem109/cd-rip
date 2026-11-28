@@ -12,7 +12,7 @@ Requires macOS 13+, Xcode Command Line Tools, Python 3.11+ and Homebrew.
 The bundled Python runtime must also support your target macOS version.
 
 ```sh
-brew install ffmpeg libdiscid libcdio-paranoia
+brew install pkgconf
 git clone https://github.com/clem109/cd-rip.git
 cd cd-rip
 python3 -m venv .venv
@@ -42,6 +42,8 @@ duration and audio format, not bit-perfect identity. Read correction uses
 `cd-paranoia`; AccurateRip verification is not implemented.
 
 ## CLI
+
+The standalone CLI uses Homebrew tools: `brew install ffmpeg libdiscid libcdio-paranoia`.
 
 ```sh
 .venv/bin/cd-rip doctor

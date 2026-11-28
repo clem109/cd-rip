@@ -36,6 +36,42 @@ def require_accepted(response):
         )
 
 
+def collect_sources(work, commit, versions):
+    sources = work / "sources"
+    sources.mkdir()
+    run(
+        "git",
+        "archive",
+        "--format=tar.gz",
+        "--prefix=cd-rip/",
+        "-o",
+        sources / "cd-rip-source.tar.gz",
+        commit,
+    )
+    run(
+        sys.executable,
+        "-m",
+        "pip",
+        "download",
+        "--no-deps",
+        "--no-binary=:all:",
+        f"mutagen=={versions['mutagen']}",
+        "--dest",
+        sources,
+    )
+    # Preserve exactly the upstream archives used for the embedded audio tools.
+    from native_tools import SOURCES, source_archive
+
+    for url, checksum in SOURCES.values():
+        upstream = source_archive(ROOT / "dist/native-sources", url, checksum)
+        shutil.copy2(upstream, sources / upstream.name)
+    shutil.copy2(ROOT / "LICENSE", sources / "LICENSE")
+    shutil.copy2(ROOT / "THIRD_PARTY.md", sources / "THIRD_PARTY.md")
+    (sources / "build.json").write_text(
+        json.dumps({"commit": commit, "versions": versions}, indent=2)
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--identity", required=True, help="Full Developer ID Application identity")
@@ -62,33 +98,7 @@ def main():
         raise RuntimeError(f"Release output already exists: {output}; preserve or move it first")
     with tempfile.TemporaryDirectory(prefix="cd-rip-release-") as temporary:
         work = Path(temporary)
-        sources = work / "sources"
-        sources.mkdir()
-        run(
-            "git",
-            "archive",
-            "--format=tar.gz",
-            "--prefix=cd-rip/",
-            "-o",
-            sources / "cd-rip-source.tar.gz",
-            commit,
-        )
-        run(
-            sys.executable,
-            "-m",
-            "pip",
-            "download",
-            "--no-deps",
-            "--no-binary=:all:",
-            f"mutagen=={versions['mutagen']}",
-            "--dest",
-            sources,
-        )
-        shutil.copy2(ROOT / "LICENSE", sources / "LICENSE")
-        shutil.copy2(ROOT / "THIRD_PARTY.md", sources / "THIRD_PARTY.md")
-        (sources / "build.json").write_text(
-            json.dumps({"commit": commit, "versions": versions}, indent=2)
-        )
+        collect_sources(work, commit, versions)
         upload = work / "notarization.zip"
         run("ditto", "-c", "-k", "--keepParent", app, upload)
         response = json.loads(
@@ -112,15 +122,20 @@ def main():
         run("spctl", "--assess", "--type", "execute", "--verbose=2", app)
         package = work / "package"
         package.mkdir()
-        run("ditto", "-c", "-k", "--keepParent", app, package / f"{name}.zip")
+        download = package / f"CD-Rip-{os.uname().machine}.zip"
+        run("ditto", "-c", "-k", "--keepParent", app, download)
+        unpacked = work / "download-test"
+        run("ditto", "-x", "-k", download, unpacked)
+        installed = unpacked / app.name
+        run("xcrun", "stapler", "validate", installed)
+        run("spctl", "--assess", "--type", "execute", installed)
+        run(sys.executable, ROOT / "mac/check_bundle.py", installed)
         run("tar", "-czf", package / f"{name}-sources.tar.gz", "-C", work, "sources")
         sums = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in package.iterdir()}
         (package / "SHA256SUMS.json").write_text(json.dumps(sums, indent=2) + "\n")
         shutil.copytree(package, output)
     print(f"Notarized package and corresponding source: {output}")
-    print(
-        "Test on a clean Mac, then publish both archives together. Nothing has been uploaded to GitHub."
-    )
+    print("Test on a clean Mac, then attach the app and matching source to the download product.")
 
 
 if __name__ == "__main__":

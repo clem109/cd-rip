@@ -225,7 +225,6 @@ final class Ripper: ObservableObject {
             if !fetchLyrics { child.arguments!.append("--no-lyrics") }
         }
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         env["CD_RIP_GUI"] = "1"
         env["CD_RIP_REGION"] = Locale.current.region?.identifier ?? ""
         env["PYTHONUNBUFFERED"] = "1"

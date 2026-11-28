@@ -9,9 +9,9 @@ The personal build is ad-hoc signed; it is not a consumer-ready installer.
 - Supply corresponding source where required for bundled GPL components. Mutagen is
   GPL-2.0-or-later. Python and the PyInstaller bootloader have separate license terms;
   review the complete frozen dependency inventory before shipping it.
-- Decide whether to retain the Homebrew prerequisites or bundle the external tools.
-  Bundling FFmpeg, libdiscid or libcdio-paranoia requires a further license and dylib
-  audit; FFmpeg's obligations depend on its build configuration.
+- The app bundles its audio tools. The build checks their dynamic links and exercises all
+  four formats with the system tools and bundled helpers on PATH. The release source
+  archive includes their exact upstream sources and the build recipe in `mac/native_tools.py`.
 - Build each supported architecture using a Python runtime compatible with the
   advertised minimum macOS version. The Swift deployment target alone does not prove
   Python compatibility. Currently tested on Apple Silicon with macOS 15.3.1.
@@ -44,11 +44,11 @@ The script signs the native app and frozen engine with hardened runtime, prepare
 archives, submits to Apple, requires an Accepted response, staples and validates the ticket,
 and runs Gatekeeper verification. Only after success does it create a versioned directory
 under `dist/` with the app ZIP, matching source archive, and SHA-256 checksums. It never
-publishes to GitHub automatically. Publish both archives together after clean-Mac testing.
+publishes automatically. Test the downloaded package on a clean Mac before offering it to buyers.
 
-The app requests Apple-events permission for Music. Only the helper has the
-disable-library-validation entitlement because it loads separately installed Homebrew
-libdiscid. No system security setting is changed. External tools still require Homebrew.
+For the £1 download, attach `CD-Rip-arm64.zip` and the matching source archive to the
+checkout product, then set the existing download page’s checkout URL. The customer
+opens the ZIP, drags CD Rip into Applications, and opens it. Music import may request Automation permission.
 
 Signing/notarization cannot be exercised without those Apple credentials; script preflight
 and rejection handling are covered by local tests, but an accepted notarization is required

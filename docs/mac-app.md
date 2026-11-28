@@ -15,7 +15,7 @@ Music import have their own status after extraction.
 Requires macOS 13+, Xcode Command Line Tools, Python 3.11+, and Homebrew.
 
 ```sh
-brew install ffmpeg libdiscid libcdio-paranoia
+brew install pkgconf
 python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[mac]'
 .venv/bin/python mac/build.py
@@ -23,9 +23,8 @@ open 'dist/CD Rip.app'
 ```
 
 The build targets the current Mac's architecture. It is locally signed, not notarized
-for distribution. FFmpeg and the CD-reading libraries remain Homebrew dependencies;
-Python and Mutagen are bundled. A distributable download would additionally need dependency
-licensing/source notices, Developer ID signing, and notarization.
+for distribution. The app bundles its audio tools, CD libraries, Python and Mutagen.
+The distribution build also signs and notarizes the app and packages its sources.
 
 ## Use
 

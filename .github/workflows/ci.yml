@@ -36,6 +36,19 @@ jobs:
         if: matrix.python-version == '3.14'
         run: |
           python mac/build.py
+          ditto -c -k --keepParent 'dist/CD Rip.app' "dist/CD-Rip-preview-$(uname -m).zip"
+          ditto -x -k "dist/CD-Rip-preview-$(uname -m).zip" "$RUNNER_TEMP/download-test"
+          codesign --verify --deep --strict "$RUNNER_TEMP/download-test/CD Rip.app"
+          python mac/check_bundle.py "$RUNNER_TEMP/download-test/CD Rip.app"
+          python - <<'PYTHON'
+          import json, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "mac")
+          from release import collect_sources
+          versions = json.loads(Path("dist/CD Rip.app/Contents/Resources/runtime-versions.json").read_text())
+          collect_sources(Path("dist").resolve(), subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), versions)
+          PYTHON
+          tar -czf dist/preview-sources.tgz -C dist sources
           codesign --verify --deep --strict 'dist/CD Rip.app'
           test "$(cat 'dist/CD Rip.app/Contents/Resources/config.json')" = '{}'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -45,4 +58,13 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.whl
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: matrix.python-version == '3.14'
+        with:
+          name: CD-Rip-Mac-preview
+          path: |
+            dist/CD-Rip-preview-*.zip
+            dist/preview-sources.tgz
+          if-no-files-found: error
           retention-days: 14
