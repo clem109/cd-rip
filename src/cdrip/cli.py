@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -682,8 +683,14 @@ def enrich(client, folder, job, lyrics_enabled=True, fetched=None):
     for index, entry in enumerate(job["files"]):
         lyrics = lyrics_by_track[index]
         target = folder / entry["name"]
-        tag_file(target, meta, index, cover, lyrics)
-        entry["sha256"] = digest(target)
+        # Playback may still be reading the original file while artwork changes its layout.
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            staged = Path(temp) / target.name
+            shutil.copy2(target, staged)
+            tag_file(staged, meta, index, cover, lyrics)
+            checksum = digest(staged)
+            staged.replace(target)
+        entry["sha256"] = checksum
         save(folder / "job.json", job)
     job["warnings"] = warnings
     save(folder / "job.json", job)

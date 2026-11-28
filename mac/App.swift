@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 struct Edition: Identifiable {
@@ -11,12 +12,18 @@ struct AlbumTrack: Identifiable {
     let id: Int
     let title: String
     let duration: String
+    let file: URL?
     var saved: Bool
     var imported: Bool
     var lyrics: Bool
 }
 
-final class Ripper: ObservableObject {
+final class Ripper: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published private(set) var playbackTrack: Int?
+    @Published private(set) var playing = false
+    @Published private(set) var waitingForTrack: Int?
+    @Published private(set) var playbackError: String?
+    private var player: AVAudioPlayer?
     @Published var running = false
     @Published var canScan = false
     @Published var ejectTarget: String?
@@ -47,10 +54,12 @@ final class Ripper: ObservableObject {
     @Published var aacBitrate = 256
     @Published var albumFormat = "Apple Lossless"
     @Published var albumQuality = "16-bit / 44.1 kHz"
-    @Published var output: URL
+    @Published var output = URL(fileURLWithPath: NSHomeDirectory() + "/Music/CD Rip", isDirectory: true)
     var process: Process?
     var input: Pipe?
-    var folder: URL?
+    var folder: URL? {
+        didSet { if folder != oldValue { stopPlayback() } }
+    }
     var partial: URL?
     var expected: Double = 0
     var timer: Timer?
@@ -59,15 +68,15 @@ final class Ripper: ObservableObject {
     private var lineBuffer = Data()
     private var config: [String: String] = [:]
 
-    init() {
+    override init() {
+        super.init()
         if let url = Bundle.main.url(forResource: "config", withExtension: "json"),
            let data = try? Data(contentsOf: url),
            let values = try? JSONDecoder().decode([String: String].self, from: data) {
             config = values
         }
         let saved = UserDefaults.standard.string(forKey: "archive")
-        output = URL(fileURLWithPath: saved ?? config["archive"] ??
-                     NSHomeDirectory() + "/Music/CD Rip", isDirectory: true)
+        output = URL(fileURLWithPath: saved ?? config["archive"] ?? output.path, isDirectory: true)
         addToMusic = UserDefaults.standard.object(forKey: "music") as? Bool ?? true
         fetchLyrics = UserDefaults.standard.object(forKey: "lyrics") as? Bool ?? true
         let savedFormat = UserDefaults.standard.string(forKey: "format") ?? "alac"
@@ -139,13 +148,84 @@ final class Ripper: ObservableObject {
             .compactMap { $0 as? String }.filter { !$0.isEmpty }.joined(separator: " · ")
         tracks = titles.enumerated().map { index, item in
             let seconds = index < times.count ? Int((times[index]["sectors"] as? Double ?? 0) / 75) : 0
+            let name = index < files.count ? files[index]["name"] as? String : nil
+            let file = name.flatMap { name -> URL? in
+                guard !name.isEmpty, name == (name as NSString).lastPathComponent,
+                      ["m4a", "flac", "wav"].contains((name as NSString).pathExtension.lowercased()) else { return nil }
+                return folder.appendingPathComponent(name)
+            }
             return AlbumTrack(id: index + 1, title: item["title"] as? String ?? "Track \(index + 1)",
                 duration: String(format: "%d:%02d", seconds / 60, seconds % 60),
-                saved: index < files.count,
+                file: file, saved: index < files.count,
                 imported: index < files.count && (files[index]["imported"] as? Bool ?? false),
                 lyrics: FileManager.default.fileExists(atPath: folder.appendingPathComponent(String(format: "%02d.lyrics.txt", index + 1)).path))
         }
+        if let next = waitingForTrack, let item = tracks.first(where: { $0.id == next }), item.file != nil {
+            play(item)
+        }
         if cover == nil { cover = NSImage(contentsOf: folder.appendingPathComponent("cover.jpg")) }
+    }
+
+    func stopPlayback() {
+        player?.delegate = nil
+        player?.stop()
+        player = nil
+        playbackTrack = nil
+        playing = false
+        waitingForTrack = nil
+        playbackError = nil
+    }
+
+    func togglePlayback(_ item: AlbumTrack) {
+        if playbackTrack == item.id, let player {
+            if playing {
+                player.pause()
+                playing = false
+            } else if player.play() {
+                playing = true
+            } else {
+                playbackFailed(item.title)
+            }
+        } else {
+            play(item)
+        }
+    }
+
+    private func play(_ item: AlbumTrack) {
+        guard let file = item.file else { return }
+        stopPlayback()
+        do {
+            let audio = try AVAudioPlayer(contentsOf: file)
+            audio.delegate = self
+            player = audio
+            guard audio.play() else { playbackFailed(item.title); return }
+            playbackTrack = item.id
+            playing = true
+        } catch {
+            playbackFailed(item.title, error)
+        }
+    }
+
+    private func playbackFailed(_ title: String, _ error: Error? = nil) {
+        stopPlayback()
+        playbackError = "Couldn’t play “\(title)”." + (error.map { " " + $0.localizedDescription } ?? "")
+    }
+
+    func audioPlayerDidFinishPlaying(_ audio: AVAudioPlayer, successfully flag: Bool) {
+        guard audio === player, let id = playbackTrack else { return }
+        guard flag else { playbackFailed(tracks.first { $0.id == id }?.title ?? "track"); return }
+        stopPlayback()
+        guard let next = tracks.first(where: { $0.id == id + 1 }) else { return }
+        if next.file != nil {
+            play(next)
+        } else if running {
+            waitingForTrack = next.id
+        }
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ audio: AVAudioPlayer, error: Error?) {
+        guard player === audio, let id = playbackTrack else { return }
+        playbackFailed(tracks.first { $0.id == id }?.title ?? "track", error)
     }
 
     func chooseFolder() {
@@ -235,6 +315,7 @@ final class Ripper: ObservableObject {
         child.terminationHandler = { [weak self] task in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 guard let self = self else { return }
+                if self.waitingForTrack != nil { self.stopPlayback() }
                 self.running = false
                 self.checking = false
                 self.stopping = false
@@ -521,6 +602,14 @@ struct ContentView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 trackTable
+                if let next = model.waitingForTrack {
+                    HStack {
+                        Text("Playback will continue when track \(next) is saved.")
+                        Button("Cancel Playback") { model.stopPlayback() }
+                    }.font(.callout).padding(8)
+                } else if let error = model.playbackError {
+                    Text(error).font(.callout).foregroundStyle(.secondary).padding(8)
+                }
             }
             Divider()
             progressFooter
@@ -577,8 +666,21 @@ struct ContentView: View {
                 Text("\(item.id)").monospacedDigit().foregroundStyle(.secondary)
             }.width(28)
             TableColumn("Title") { item in
-                Text(item.title).fontWeight(item.id == model.track && model.partial != nil ? .semibold : .regular)
-                    .lineLimit(1).help(item.title)
+                HStack(spacing: 6) {
+                    let isPlaying = model.playbackTrack == item.id && model.playing
+                    Button {
+                        model.togglePlayback(item)
+                    } label: {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(item.file == nil)
+                    .accessibilityLabel("\(isPlaying ? "Pause" : "Play") \(item.title)")
+                    .help(item.file == nil ? "Available once this track is saved" : (isPlaying ? "Pause playback" : "Play saved track"))
+                    Text(item.title).fontWeight(item.id == model.track && model.partial != nil ? .semibold : .regular)
+                        .lineLimit(1).help(item.title)
+                }
             }
             TableColumn("Time") { item in
                 Text(item.duration).monospacedDigit().foregroundStyle(.secondary)

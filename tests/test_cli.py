@@ -136,6 +136,17 @@ class Tests(unittest.TestCase):
                     self.assertEqual(audio["\xa9lyr"], ["Test lyrics"])
                     self.assertEqual(bytes(audio["covr"][0]), PNG)
 
+    def test_enrichment_keeps_open_playback_file_intact(self):
+        target = self.folder / "track.wav"
+        make_wav(target)
+        job = {"files": [{"name": target.name}], "metadata": META}
+        original = target.read_bytes()
+        with target.open("rb") as playing:
+            app.enrich(None, self.folder, job, True, fetched=(PNG, ["Lyrics"], []))
+            self.assertEqual(playing.read(), original)
+        self.assertNotEqual(target.read_bytes(), original)
+        self.assertEqual(job["files"][0]["sha256"], app.digest(target))
+
     def test_flac_cannot_be_imported_to_music(self):
         job = {"format": "flac", "metadata": META, "files": [{"name": "test.flac"}]}
         with patch.object(app, "run") as run:

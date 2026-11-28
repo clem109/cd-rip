@@ -33,6 +33,9 @@ licensing/source notices, Developer ID signing, and notarization.
    already in the drive; don't use it while another app is ripping.
 4. Pick the matching edition when prompted. Completed albums are added to Music by default.
 
+Click Play beside any saved track to listen while the disc keeps ripping. Pause and resume
+from the same row. Playback advances through the album as each track becomes available.
+
 Artwork and lyrics download in the background during extraction. Artwork appears as soon
 as it is available. Tags are embedded after audio verification and before Music import.
 
