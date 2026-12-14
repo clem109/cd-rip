@@ -10,15 +10,74 @@ Different codecs and AAC bitrates use separate archive directories.
 
 ## Ripping performance
 
-The drive reads one track at a time while a background worker encodes and verifies
-the previous track. Artwork and lyrics are fetched concurrently. The queue is bounded
-to one encoding track and one reading track; secure reading remains enabled.
-The CD is ejected only after all audio has been verified and recorded in the archive.
-Per-track `read_seconds` and `encode_verify_seconds` in `job.json` help identify bottlenecks
-(these overlap, so they should not be added to estimate elapsed time).
-Actual speed gains depend on the drive, disc, and output format; no hardware benchmark
-has yet been run for the overlapping pipeline. Continuous batch reads and AccurateRip
-verification are not implemented.
+### Measure your drive
+
+Insert a clean audio CD. Stop the watcher and close other ripping apps. Run
+`.venv/bin/cd-rip speed-test` from a configured checkout. The command reads one
+temporarily unmounted disc into a temporary raw audio file, then removes the
+file and requests a remount. There are no metadata lookups, imports or archive
+writes. Allow roughly 900 MB free for a long disc.
+
+For a direct comparison, run `.venv/bin/cd-rip speed-test --compare`. This
+times a continuous pass and the original per-track secure reads of the same
+disc. It compares all audio bytes and prints secure seconds divided by
+continuous seconds. The result measures extraction only. The second pass
+may benefit from a warm drive or its cache. Neither pass writes to the archive.
+
+Fast read and the speed test ask macOS for the maximum CD speed the hardware
+supports. Some drives or USB adapters ignore or reject that request. The log
+shows whether the request succeeded and the reported rate if available.
+The actual audio throughput is measured separately. Secure reads keep their
+normal drive settings.
+
+The speed test reports time per track and average extraction rate. It counts
+spin-up for the first track. Timing comes from file growth sampled every 25 ms,
+so compare album totals as well as individual songs. At a sustained 36×, three
+minutes of audio take five seconds to read. At 48×, four minutes take five seconds.
+Encoding, verification, metadata, physical ejection and Music import take extra time.
+To compare actual rips, use the same CD and format with separate empty output
+directories and `--no-music`. Compare time to ejection in the activity log and
+`last_session_to_verified_seconds` in each job. Do not sum the overlapping read
+and encode times. A resumed session only measures that session.
+
+### Secure reading
+
+Disable Fast read in Settings or pass `--secure` to skip the CUETools lookup.
+The drive reads one track at a time with cd-paranoia error correction while a
+worker encodes and checks the last track. Each verified track becomes playable
+and resumable immediately. Artwork and lyrics load in parallel. This remains a
+good option for damaged, unusual or irreplaceable discs.
+
+### Fast read (default, experimental)
+
+New albums use **Fast read** by default in the Mac app and with `rip` or
+`watch`. This sends the disc layout to the CUETools Database. The reader
+uses only exact layouts with a full set of checksums and confidence of at least
+two. If unavailable, it uses the normal secure reader. Fresh fast reads need
+roughly three times the size of the uncompressed audio free.
+
+On a matchable CD, one cd-paranoia process reads the bounded audio range with
+its reread and correction pass disabled. Completed regions are encoded and
+checked in the background. All output stays provisional until the full disc
+and every track checksum match one reference at a common sample offset.
+The search covers ±2,939 stereo frames and never shifts the saved files.
+If a few checks fail, the reader can retry those tracks securely, including an
+adjacent track where an offset crosses a boundary. It then repeats the complete
+check. If no match is possible it discards the provisional files and starts a
+secure rip. This can be slower than secure mode alone.
+
+[CTDB](https://cue.tools/wiki/CUETools_Database) coverage excludes small regions
+at the beginning and end of the disc. The checksum window starts ten sectors in
+and ends ten sectors plus the remaining partial ten-sector block before the end,
+adjusted by the comparison offset. CRCs cannot rule out all errors. CD Rip does
+not download repair data, alter audio from the database or submit rips.
+The existing codec checks still apply. The application ejects only after all
+files have been checked and recorded. `job.json` records the read method, track
+timings and, for a successful fast rip, the CTDB comparison details.
+
+Pause before the fast pass is confirmed discards provisional data. Resume uses
+secure reading and preserves already archived tracks. A failed secure read
+still stops the rip. This feature needs real Mac drive testing before release.
 
 ## Storage
 

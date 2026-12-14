@@ -50,6 +50,7 @@ final class Ripper: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var showLog = false
     @Published var addToMusic = true
     @Published var fetchLyrics = true
+    @Published var fastRead = (UserDefaults.standard.object(forKey: "fastRead") as? Bool) ?? true
     @Published var audioFormat = "alac"
     @Published var aacBitrate = 256
     @Published var albumFormat = "Apple Lossless"
@@ -62,6 +63,7 @@ final class Ripper: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
     var partial: URL?
     var expected: Double = 0
+    var audioStart = 44
     var timer: Timer?
     var quitWhenDone = false
     private var editionTimer: Timer?
@@ -93,7 +95,7 @@ final class Ripper: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if let partial = partial, expected > 0,
            let values = try? partial.resourceValues(forKeys: [.fileSizeKey]),
            let size = values.fileSize {
-            let current = min(0.99, max(0, Double(size - 44) / expected))
+            let current = min(0.99, max(0, Double(size - audioStart) / expected))
             fraction = (Double(max(0, track - 1)) + current) / Double(max(1, total))
         }
         if cover == nil, let folder = folder {
@@ -279,6 +281,7 @@ final class Ripper: NSObject, ObservableObject, AVAudioPlayerDelegate {
             child.arguments! += ["--output", output.path]
             child.arguments! += ["--format", audioFormat, "--aac-bitrate", String(aacBitrate)]
             if !addToMusic || audioFormat == "flac" { child.arguments!.append("--no-music") }
+            if !fastRead { child.arguments!.append("--secure") }
             if !fetchLyrics { child.arguments!.append("--no-lyrics") }
         }
         var env = ProcessInfo.processInfo.environment
@@ -542,6 +545,7 @@ final class Ripper: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 phase = "Ripping track \(track) of \(total)"
                 detail = event["title"] as? String ?? ""
                 partial = (event["partial"] as? String).map { URL(fileURLWithPath: $0) }
+                audioStart = event["start"] as? Int ?? 44
                 expected = event["expected"] as? Double ?? 0
             case "encoding":
                 encodingTrack = event["number"] as? Int ?? 0
@@ -550,7 +554,7 @@ final class Ripper: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 refreshAlbum()
             case "verifying":
                 partial = nil
-                phase = "Verifying the final track"
+                phase = "Verifying audio"
                 detail = "Keeping the CD inserted until all audio is safely saved."
             case "enriching":
                 encodingTrack = 0
@@ -830,6 +834,12 @@ struct ContentView: View {
                         get: { model.addToMusic && model.audioFormat != "flac" },
                         set: { model.addToMusic = $0 })).disabled(model.audioFormat == "flac")
                     Toggle("Fetch available lyrics", isOn: $model.fetchLyrics)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Toggle("Fast read (experimental)", isOn: $model.fastRead)
+                        Text("Sends the disc layout to CUETools. Tracks appear after the album checks pass. Falls back to secure reading if needed.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Divider()
                     Text("Archive folder").font(.headline)
                     HStack {
@@ -850,6 +860,7 @@ struct ContentView: View {
         .onChange(of: model.audioFormat) { UserDefaults.standard.set($0, forKey: "format") }
         .onChange(of: model.aacBitrate) { UserDefaults.standard.set($0, forKey: "aacBitrate") }
         .onChange(of: model.addToMusic) { UserDefaults.standard.set($0, forKey: "music") }
+        .onChange(of: model.fastRead) { UserDefaults.standard.set($0, forKey: "fastRead") }
         .onChange(of: model.fetchLyrics) { UserDefaults.standard.set($0, forKey: "lyrics") }
     }
 

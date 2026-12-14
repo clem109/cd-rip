@@ -33,6 +33,12 @@ licensing/source notices, Developer ID signing, and notarization.
    already in the drive; don't use it while another app is ripping.
 4. Pick the matching edition when prompted. Completed albums are added to Music by default.
 
+**Settings → Fast read (experimental)** is on by default for new albums.
+This shares the disc layout with CUETools and may finish faster on a clean CD.
+Turn it off before starting to use secure per-track reading without that lookup.
+In that mode the album must pass its checks before the first track becomes playable.
+See [performance and recovery](usage.md#ripping-performance) for limitations.
+
 Click Play beside any saved track to listen while the disc keeps ripping. Pause and resume
 from the same row. Playback advances through the album as each track becomes available.
 

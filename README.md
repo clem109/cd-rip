@@ -38,13 +38,19 @@ Choose the format and AAC quality in **Settings**. Artwork and available lyrics
 download during ripping. The default archive is `~/Music/CD Rip/`.
 
 Lossless output is checked against the extracted PCM. AAC is checked for decoding,
-duration and audio format, not bit-perfect identity. Read correction uses
-`cd-paranoia`; AccurateRip verification is not implemented.
+duration and audio format. **Fast read** is on by default for new albums. It
+sends the disc layout to the CUETools Database and checks a continuous read
+against its checksums. CD Rip falls back to secure per-track reading when needed.
+Disable Fast read in Settings or pass `--secure` to skip this lookup. [Speed tests and tradeoffs](docs/usage.md#ripping-performance) explain
+when it can help. AccurateRip verification is not implemented.
 
 ## CLI
 
 ```sh
 .venv/bin/cd-rip doctor
+.venv/bin/cd-rip speed-test --compare
+.venv/bin/cd-rip rip
+.venv/bin/cd-rip rip --secure
 .venv/bin/cd-rip watch
 .venv/bin/cd-rip rip --format aac --aac-bitrate 256
 .venv/bin/cd-rip rip --format flac

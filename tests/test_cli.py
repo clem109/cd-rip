@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 from mutagen.mp4 import MP4
 
 from cdrip import cli as app
+from cdrip import ctdb
 
 TOC = {
     "id": "test-disc",
@@ -50,6 +51,7 @@ def make_wav(path):
 
 class Tests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(ctdb, "lookup", return_value=[]))
         self.temp = tempfile.TemporaryDirectory()
         self.folder = Path(self.temp.name)
         self.addCleanup(self.temp.cleanup)

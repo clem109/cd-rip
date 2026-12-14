@@ -92,7 +92,7 @@ def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
 
 
-def monitored_read(args, wav, expected_bytes, timeout=1800, **kwargs):
+def monitored_read(args, wav, expected_bytes, timeout=1800, progress=None, **kwargs):
     """Bound a drive read by actual output progress, not noisy transport callbacks."""
     started = changed = time.monotonic()
     last_size = 0
@@ -105,13 +105,15 @@ def monitored_read(args, wav, expected_bytes, timeout=1800, **kwargs):
                     raise RuntimeError("The reader exceeded this track's audio boundary")
                 if size != last_size:
                     last_size, changed = size, now
+                    if progress:
+                        progress(size)
                 if PAUSE_READ.is_set():
                     raise RuntimeError("Reading paused")
                 if now - changed >= 120:
                     raise RuntimeError("The drive made no audio progress for two minutes")
                 if now - started >= timeout:
                     raise RuntimeError("The drive exceeded the track reading time limit")
-                time.sleep(0.25)
+                time.sleep(0.025 if progress else 0.25)
             if reader.returncode:
                 raise subprocess.CalledProcessError(reader.returncode, args)
             return subprocess.CompletedProcess(args, reader.returncode)
@@ -846,6 +848,7 @@ def prepare_track(wav, target, metadata, index, audio_format, bitrate):
 
 
 def process_disc(device, args):
+    started = time.monotonic()
     PAUSE_READ.clear()
     if device not in audio_devices():
         raise RuntimeError("Selected device is not a mounted audio CD; refusing to access it")
@@ -882,6 +885,7 @@ def process_disc(device, args):
             "aac_bitrate": bitrate if audio_format == "aac" else None,
         }
         save(jobfile, job)
+    try_fast = getattr(args, "fast", True) and "rip_error" not in job
     job.pop("rip_error", None)
     if job.get("audio_complete"):
         for entry in job["files"]:
@@ -915,13 +919,14 @@ def process_disc(device, args):
     encoder = ThreadPoolExecutor(max_workers=1, thread_name_prefix="encoding")
     pending = None
 
-    def commit_pending():
-        nonlocal pending
-        if pending is None:
-            return
-        future, wav, target, index, read_seconds = pending
-        pending = None
-        staged, checksum, encode_seconds = future.result()
+    targets = [
+        folder / f"{i + 1:02} - {safe(item['title'])}.{FORMATS[audio_format][0]}"
+        for i, item in enumerate(job["metadata"]["tracks"])
+    ]
+
+    def publish(index, result, read_seconds, method):
+        staged, checksum, encode_seconds = result
+        target = targets[index]
         if target.exists():
             raise RuntimeError("Unrecorded file exists; refusing to overwrite: " + str(target))
         staged.replace(target)
@@ -930,16 +935,35 @@ def process_disc(device, args):
                 "name": target.name,
                 "sha256": checksum,
                 "imported": False,
+                "read_method": method,
                 "read_seconds": read_seconds,
                 "encode_verify_seconds": encode_seconds,
             }
         )
         save(jobfile, job)
-        wav.unlink()  # Only discard extracted PCM after the verified file is recorded.
         event("track_saved", number=index + 1)
 
+    def commit_pending():
+        nonlocal pending
+        if pending is None:
+            return
+        future, wav, index, read_seconds = pending
+        pending = None
+        publish(index, future.result(), read_seconds, "secure")
+        wav.unlink()  # Only discard extracted PCM after the verified file is recorded.
+
     try:
-        for index, track in enumerate(toc["tracks"]):
+        fast_done = False
+        if try_fast:
+            from . import fast
+
+            for target in targets[len(job["files"]) :]:
+                if target.exists():
+                    raise RuntimeError(
+                        f"Unrecorded file exists: {target}. Move it aside before resuming."
+                    )
+            fast_done = fast.attempt(device, folder, job, targets, bitrate, publish)
+        for index, track in enumerate([] if fast_done else toc["tracks"]):
             # Surface an encoder failure before starting another read when possible.
             if pending is not None and pending[0].done():
                 commit_pending()
@@ -952,10 +976,7 @@ def process_disc(device, args):
                 f"Ripping {index + 1}/{len(toc['tracks'])}: {job['metadata']['tracks'][index]['title']}"
             )
             wav = folder / f"{index + 1:02}.partial.wav"
-            target = (
-                folder
-                / f"{index + 1:02} - {safe(job['metadata']['tracks'][index]['title'])}.{FORMATS[audio_format][0]}"
-            )
+            target = targets[index]
             if target.exists():
                 raise RuntimeError(
                     f"Unrecorded file exists: {target}. Move it aside before resuming."
@@ -999,7 +1020,6 @@ def process_disc(device, args):
                     bitrate,
                 ),
                 wav,
-                target,
                 index,
                 read_seconds,
             )
@@ -1007,6 +1027,7 @@ def process_disc(device, args):
         event("verifying")
         commit_pending()
         job["audio_complete"] = True
+        job["last_session_to_verified_seconds"] = time.monotonic() - started
         save(jobfile, job)
     except BaseException as exc:
         # Make the disc visible again after failure/Control-C; never eject on read failure.
@@ -1028,7 +1049,9 @@ def process_disc(device, args):
     try:
         if not args.no_eject:
             run(["diskutil", "eject", device], capture_output=True, timeout=30)
-            say("Audio saved and checked; CD ejected.")
+            say(
+                f"Audio saved and checked. CD ejected after {time.monotonic() - started:.1f}s this session."
+            )
         else:
             run(["diskutil", "mountDisk", device], capture_output=True, timeout=30)
     finally:
@@ -1188,6 +1211,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"cd-rip {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+    speed = sub.add_parser(
+        "speed-test",
+        help="Time a continuous read of the only audio CD. No archive, eject, network or import.",
+    )
+    speed.add_argument(
+        "--compare",
+        action="store_true",
+        help="Time a second pass using the secure reader and compare every sample.",
+    )
     sub.add_parser("eject", help="Eject an inserted audio CD")
     sub.add_parser("doctor", help="Check dependencies only; never access drive or Music")
     p = sub.add_parser("status", help="Read saved progress; no drive or Music access")
@@ -1197,6 +1229,19 @@ def main():
         p.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
         p.add_argument("--no-music", action="store_true")
         p.add_argument("--no-eject", action="store_true")
+        mode = p.add_mutually_exclusive_group()
+        mode.add_argument(
+            "--fast",
+            action="store_true",
+            help="Try one continuous read with CUETools checks (default). Shares the disc layout.",
+        )
+        mode.add_argument(
+            "--secure",
+            dest="fast",
+            action="store_false",
+            help="Read each track securely without looking up CUETools checksums.",
+        )
+        p.set_defaults(fast=True)
         p.add_argument("--no-lyrics", action="store_true")
         p.add_argument(
             "--format", choices=FORMATS, default="alac", help="Output codec (default: alac)"
@@ -1248,6 +1293,15 @@ def main():
                 raise RuntimeError(
                     "The previous CLI is still ripping. Let it finish before starting the app."
                 ) from None
+        if args.command == "speed-test":
+            from . import fast
+
+            check_dependencies()
+            devices = audio_devices()
+            if len(devices) != 1:
+                raise RuntimeError(f"Expected one audio CD, found {len(devices)}")
+            fast.speed_test(next(iter(devices)), compare=args.compare)
+            return
         if args.command == "eject":
             eject_cd(audio_devices())
             return
